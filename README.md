@@ -64,11 +64,29 @@
    ```
 
 4. **Configure API access**
+
+   `RepoTransAgent.run` accepts an OpenAI-compatible API base URL, model, and API
+   key. Configuration is resolved in this order: command-line arguments, environment
+   variables, and finally `RepoTransAgent/API_KEY.txt` for the API key.
+
+   The existing key file format is supported:
+
    ```bash
-   # Add your API keys to the configuration file
+   # One or more keys in "name key" format (keys are rotated after errors)
    echo "api_key_1 your_openai_api_key_here" > RepoTransAgent/API_KEY.txt
    echo "api_key_2 your_anthropic_api_key_here" >> RepoTransAgent/API_KEY.txt
    ```
+
+   You can also configure a single key and endpoint through environment variables:
+
+   ```bash
+   export OPENAI_API_KEY="your_api_key"
+   export OPENAI_BASE_URL="https://api.openai.com/v1"
+   export OPENAI_MODEL="gpt-4.1"
+   ```
+
+   `OPENAI_API_BASE`, `API_KEY`, `BASE_URL`, and `MODEL_NAME` are accepted as
+   compatibility aliases. The default base URL is `https://c.bt6.top`.
 
 5. **Set up Docker environment (optional)**
    ```bash
@@ -113,6 +131,8 @@ We introduce **RepoTransAgent**, a general agent framework for repository-level 
        --source_language "Python" \
        --target_language "Java" \
        --model_name "claude-sonnet-4-20250514" \
+       --base_url "https://api.openai.com/v1" \
+       --api_key "your_api_key" \
        --max_iterations 20
    ```
 
@@ -138,6 +158,9 @@ python -m RepoTransAgent.run \
     --source_language SOURCE_LANG \    # Required: Source language (Python, Java, C++, etc.)
     --target_language TARGET_LANG \    # Required: Target language (Python, Java, C++, etc.)
     --model_name MODEL_NAME \          # Optional: LLM model (default: claude-sonnet-4-20250514)
+    --base_url BASE_URL \              # Optional: OpenAI-compatible API base URL
+    --api_key API_KEY \                # Optional: API key (prefer OPENAI_API_KEY)
+    --api_key_file API_KEY_FILE \      # Optional: key file (default: RepoTransAgent/API_KEY.txt)
     --max_iterations MAX_ITER          # Optional: Max iterations (default: 20)
 ```
 

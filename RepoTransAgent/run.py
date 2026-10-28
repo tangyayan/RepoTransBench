@@ -489,7 +489,30 @@ Start by creating the main implementation files based on what you see in the sou
 
 def main():
     parser = argparse.ArgumentParser(description="Simple React Translation Agent")
-    parser.add_argument('--model_name', type=str, default="claude-sonnet-4-20250514", help="Model name")
+    parser.add_argument(
+        '--model_name', '--model',
+        type=str,
+        default=os.getenv('OPENAI_MODEL') or os.getenv('MODEL_NAME') or "claude-sonnet-4-20250514",
+        help="Model name (or set OPENAI_MODEL/MODEL_NAME)",
+    )
+    parser.add_argument(
+        '--base_url', '--base-url',
+        type=str,
+        default=None,
+        help="OpenAI-compatible API base URL (or set OPENAI_BASE_URL)",
+    )
+    parser.add_argument(
+        '--api_key', '--api-key',
+        type=str,
+        default=None,
+        help="API key (or set OPENAI_API_KEY; key file is used as fallback)",
+    )
+    parser.add_argument(
+        '--api_key_file', '--api-key-file',
+        type=str,
+        default="API_KEY.txt",
+        help="API key file path (default: RepoTransAgent/API_KEY.txt)",
+    )
     parser.add_argument('--project_name', type=str, required=True, help="Project name")
     parser.add_argument('--source_language', type=str, required=True, help="Source language")
     parser.add_argument('--target_language', type=str, required=True, help="Target language")
@@ -498,6 +521,7 @@ def main():
     args = parser.parse_args()
     
     logger.info(f"🤖 Model: {args.model_name}")
+    logger.info(f"🌐 API base URL: {args.base_url or os.getenv('OPENAI_BASE_URL') or os.getenv('OPENAI_API_BASE') or os.getenv('BASE_URL') or Generator.DEFAULT_BASE_URL}")
     logger.info(f"📁 Project: {args.project_name}")
     logger.info(f"🔄 Translation: {args.source_language} → {args.target_language}")
     logger.info("-" * 50)

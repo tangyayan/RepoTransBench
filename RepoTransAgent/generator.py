@@ -13,6 +13,7 @@ import pandas as pd
 import subprocess
 import argparse
 from pprint import pprint
+from pathlib import Path
 
 import logging
 logging.basicConfig(format='%(asctime)s - %(levelname)s - %(name)s - %(message)s', datefmt='%m/%d/%Y %H:%M:%S', level=logging.INFO)
@@ -21,36 +22,100 @@ logger.setLevel(logging.INFO)
 
 
 class Generator:
-    def __init__(self, args, logger=None, system_prompt='', config_file="API_KEY.txt"):
-        self.logger = logger
+    DEFAULT_BASE_URL = "https://c.bt6.top"
+
+    def __init__(
+        self,
+        args,
+        logger=None,
+        system_prompt='',
+        config_file="API_KEY.txt",
+        *,
+        api_key=None,
+        base_url=None,
+        model_name=None,
+    ):
+        self.logger = logger or logging.getLogger(__name__)
         self.config_file = config_file
+        if config_file == "API_KEY.txt":
+            self.config_file = getattr(args, 'api_key_file', None) or config_file
         self.args = args
-        self.model_name = self.args.model_name
+        self.model_name = (
+            model_name
+            or getattr(args, 'model_name', None)
+            or os.getenv('OPENAI_MODEL')
+            or os.getenv('MODEL_NAME')
+            or "gpt-4.1"
+        )
+        self._configured_api_key = api_key or getattr(args, 'api_key', None)
+        self._configured_base_url = base_url or getattr(args, 'base_url', None)
         self.system_prompt = system_prompt
 
         self.load_config()
         self.init_conversation()
 
     def load_config(self):
-        with open(f'RepoTransAgent/{self.config_file}', encoding='utf-8') as f:
-            api_keys = f.readlines()
-        api_keys = [line.split()[1].strip() for line in api_keys]
-        self.api_keys = cycle(api_keys)
+        configured_key = self._configured_api_key or os.getenv('OPENAI_API_KEY') or os.getenv('API_KEY')
+        if configured_key:
+            api_keys = [configured_key.strip()]
+        else:
+            config_path = self._resolve_config_path(self.config_file)
+            if not config_path.exists():
+                raise FileNotFoundError(
+                    f"API key configuration not found: {config_path}. "
+                    "Pass --api_key, set OPENAI_API_KEY, or create the key file."
+                )
+            api_keys = self._read_api_keys(config_path)
 
+        if not api_keys:
+            raise ValueError(
+                "No API key configured. Pass --api_key, set OPENAI_API_KEY, "
+                f"or add a key to {self.config_file}."
+            )
+
+        self.api_keys = cycle(api_keys)
         self.api_key = next(self.api_keys)
-        self.base_url = "https://api.gptoai.top"
-        # self.base_url = "https://35.aigcbest.top"
-        # self.base_url = "https://api.minimaxi.com/v1/text/chatcompletion_v2"
-        # self.base_url = 'https://www.gptapi.us'
-        # self.base_url = 'https://api.siliconflow.cn'
-        # self.base_url = 'https://api.just2chat.cn'
-        # self.base_url = 'https://www.chataiapi.com'
-        self.base_url = 'https://c.bt6.top'
-        # self.base_url = 'https://okapi.aicohere.org'
-        # self.base_url = 'https://api.agicto.cn'
-        # self.base_url = 'https://www.chataiapi.com'
-        # self.base_url = 'https://claude.aisonnet.org'
+        self.base_url = (
+            self._configured_base_url
+            or os.getenv('OPENAI_BASE_URL')
+            or os.getenv('OPENAI_API_BASE')
+            or os.getenv('BASE_URL')
+            or self.DEFAULT_BASE_URL
+        ).rstrip('/')
         self.log_path = "conversation_logs/logs.json"
+
+    @staticmethod
+    def _resolve_config_path(config_file):
+        """Resolve a key file from an absolute path or the package directory."""
+        path = Path(config_file).expanduser()
+        if path.is_absolute():
+            return path
+
+        package_path = Path(__file__).resolve().parent / path
+        if package_path.exists() or not path.exists():
+            return package_path
+        return path
+
+    @staticmethod
+    def _read_api_keys(config_path):
+        """Read both ``name key`` and one-key-per-line formats."""
+        api_keys = []
+        with config_path.open(encoding='utf-8') as f:
+            for raw_line in f:
+                line = raw_line.strip()
+                if not line or line.startswith('#'):
+                    continue
+                fields = line.split()
+                api_keys.append(fields[1] if len(fields) >= 2 else fields[0])
+        return api_keys
+
+    def _chat_completions_url(self):
+        """Build an OpenAI-compatible chat completions endpoint."""
+        if self.base_url.endswith('/chat/completions'):
+            return self.base_url
+        if self.base_url.endswith('/v1'):
+            return f"{self.base_url}/chat/completions"
+        return f"{self.base_url}/v1/chat/completions"
 
     def init_conversation(self, repo_path=None):
         # self.messages = [{"role": "system", "content": self.system_prompt}]
@@ -90,7 +155,7 @@ class Generator:
             retry_cnt = 0
             while True:
                 try:
-                    self.logger.info(f"Using key: {self.api_key}")
+                    self.logger.info("Using configured API key")
                     self.logger.info(f"Using base url: {self.base_url}")
                     headers = {
                         'Accept': 'application/json',
@@ -98,12 +163,12 @@ class Generator:
                         'User-Agent': 'Apifox/1.0.0 (https://apifox.com)',
                         'Content-Type': 'application/json'
                     }
-                    # print(f"{self.base_url}/v1/chat/completions")
+                    # print(self._chat_completions_url())
                     # print(len(data['messages']))
                     # pprint(data['messages'])
                     # exit()
                     # print(headers)
-                    response = requests.post(f"{self.base_url}/v1/chat/completions", json=data, headers=headers, timeout=180).json()
+                    response = requests.post(self._chat_completions_url(), json=data, headers=headers, timeout=180).json()
                     # response = requests.post(f"{self.base_url}", json=data, headers=headers, timeout=180).json()
                     # print(response)
                     # exit()
@@ -155,7 +220,7 @@ class Generator:
             log_path = f'conversation_logs/{repo_name}.json'
 
         conversation_data = {
-            "headers": headers,
+            "headers": self._redact_headers(headers),
             "model_name": model_name,
             "messages": messages,
             "response": response,
@@ -166,10 +231,21 @@ class Generator:
             json.dump(conversation_data, file, ensure_ascii=False, indent=4)
             file.write(',\n')
 
+    @staticmethod
+    def _redact_headers(headers):
+        """Avoid persisting credentials in conversation logs."""
+        redacted = dict(headers)
+        if 'Authorization' in redacted:
+            redacted['Authorization'] = 'Bearer [REDACTED]'
+        return redacted
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument('--model_name', type=str, default="gpt-4.1", help="Base model name")
+    parser.add_argument('--model_name', '--model', type=str, default=None, help="Base model name")
+    parser.add_argument('--base_url', '--base-url', type=str, default=None, help="OpenAI-compatible API base URL")
+    parser.add_argument('--api_key', '--api-key', type=str, default=None, help="API key (prefer OPENAI_API_KEY or a key file)")
+    parser.add_argument('--api_key_file', '--api-key-file', type=str, default="API_KEY.txt", help="API key file path")
     parser.add_argument('--repo_path', type=str, default="secondary_filter/Python/58daojia-dba_mysqlbinlog_flashback", help="Repository path")
     args = parser.parse_args()
 
