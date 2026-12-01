@@ -310,7 +310,8 @@ def main():
     
     # 配置
     projects_summary_path = "/workspace/target_projects/projects_summary.jsonl"
-    base_dir = "/workspace/methods"
+    # base_dir = "/workspace/methods"
+    base_dir = "/home/tangyy/RepoTransBench"
     max_per_pair = 1000
     max_iterations = 20
     num_processes = 50

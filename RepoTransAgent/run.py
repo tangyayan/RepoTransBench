@@ -1,14 +1,16 @@
 # file path: RepoTransAgent/run.py
 
 import argparse
+import json
 import logging
 import os
 import re
 import shutil
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import List, Optional, Tuple
 from datetime import datetime
 
 from RepoTransAgent.generator import Generator
@@ -47,6 +49,9 @@ class ReactTranslationAgent:
         self.test_analyzer = TestAnalyzer(self.target_language)
         self.system_prompt = get_react_translation_prompt(self.source_language, self.target_language, self.project_name)
         self.generator = Generator(self.args, logger, self.system_prompt)
+        # Results are sent back to the model as tool messages on the next turn.
+        self._pending_tool_results = []
+        self._last_action_tool_call_ids = []
         
         # Save system prompt
         self.save_system_prompt()
@@ -126,6 +131,19 @@ class ReactTranslationAgent:
         except Exception as e:
             logger.error(f"Error executing action: {e}")
             return f"❌ Error executing action: {str(e)}", False
+
+    def execute_actions(self, actions: List[Action]) -> Tuple[List[Tuple[str, bool]], bool]:
+        """Execute all actions from one model turn, concurrently when needed."""
+        if len(actions) <= 1:
+            results = [self.execute_action(action) for action in actions]
+        else:
+            # executor.map preserves action order while allowing independent
+            # file reads, searches, commands, and writes to run concurrently.
+            worker_count = min(len(actions), 8)
+            with ThreadPoolExecutor(max_workers=worker_count) as executor:
+                results = list(executor.map(self.execute_action, actions))
+
+        return results, any(done for _, done in results)
 
     def _execute_create_file(self, action: CreateFile) -> Tuple[str, bool]:
         """Execute CreateFile action"""
@@ -281,7 +299,7 @@ class ReactTranslationAgent:
         except Exception as e:
             return f"🧪 Test analysis failed: {e}", None
 
-    def save_conversation_turn(self, iteration: int, input_text: str, output_text: str, action: Optional[Action], observation: str, test_analysis=None):
+    def save_conversation_turn(self, iteration: int, input_text: str, output_text: str, action, observation: str, test_analysis=None):
         """Save each conversation turn to file"""
         turn_file = self.log_dir / f"turn_{iteration:02d}.txt"
         with open(turn_file, 'w', encoding='utf-8') as f:
@@ -298,9 +316,11 @@ class ReactTranslationAgent:
             f.write("\n\n")
             
             f.write("-" * 40 + " ACTION " + "-" * 39 + "\n")
-            if action:
-                f.write(f"Action Type: {type(action).__name__}\n")
-                f.write(f"Action Details: {action}\n")
+            actions = action if isinstance(action, list) else ([action] if action else [])
+            if actions:
+                for action_index, item in enumerate(actions, start=1):
+                    f.write(f"Action {action_index} Type: {type(item).__name__}\n")
+                    f.write(f"Action {action_index} Details: {item}\n")
             else:
                 f.write("No valid action parsed\n")
             f.write("\n")
@@ -325,10 +345,23 @@ class ReactTranslationAgent:
         
         logger.info(f"💾 Turn {iteration} saved to: {turn_file}")
 
-    def predict(self, obs: str) -> Tuple[str, Optional[Action]]:
-        """Predict next action based on observation"""
+    def predict(self, obs: str) -> Tuple[str, List[Action]]:
+        """Predict the next one or more actions based on an observation."""
         # Prepare messages
         self.generator.slide_window_conversation()
+        pending_results = dict(self._pending_tool_results)
+        previous_tool_calls = getattr(self.generator, 'last_tool_calls', [])
+        for index, tool_call in enumerate(previous_tool_calls):
+            tool_call_id = tool_call.get("id", "")
+            self.generator.messages.append({
+                "role": "tool",
+                "tool_call_id": tool_call_id,
+                "content": pending_results.get(
+                    tool_call_id,
+                    obs if index == 0 else "No observation was recorded for this tool call.",
+                ),
+            })
+        self._pending_tool_results = []
         self.generator.messages.append({
             "role": "user",
             "content": [{"type": "text", "text": obs}]
@@ -337,12 +370,46 @@ class ReactTranslationAgent:
         # Get response from model
         response = self.generator.get_response(repo_name=self.project_name)
         if response == -1:
-            return "", None
+            self._last_action_tool_call_ids = []
+            return "", []
+
+        # Native tool calls take precedence; retain text parsing as a fallback
+        # for OpenAI-compatible endpoints that return a textual response.
+        tool_calls = getattr(self.generator, 'last_tool_calls', [])
+        if tool_calls:
+            action_types = {action_cls.__name__: action_cls for action_cls in AVAILABLE_ACTIONS}
+            actions = []
+            action_tool_call_ids = []
+            summaries = []
+            for tool_call in tool_calls:
+                function = tool_call.get("function", {})
+                tool_name = function.get("name")
+                action_cls = action_types.get(tool_name)
+                try:
+                    if action_cls is None:
+                        raise ValueError(f"Unknown tool: {tool_name}")
+                    arguments = function.get("arguments", "{}")
+                    if isinstance(arguments, str):
+                        arguments = json.loads(arguments)
+                    if not isinstance(arguments, dict):
+                        raise ValueError("Tool arguments must be a JSON object")
+                    actions.append(action_cls(**arguments))
+                    action_tool_call_ids.append(tool_call.get("id", ""))
+                    summaries.append(
+                        f"Tool call: {tool_name}({json.dumps(arguments, ensure_ascii=False)})"
+                    )
+                except (TypeError, ValueError, json.JSONDecodeError) as e:
+                    logger.warning(f"Invalid native tool call {tool_name}: {e}")
+                    summaries.append(f"Invalid tool call: {tool_name}: {e}")
+            self._last_action_tool_call_ids = action_tool_call_ids
+            tool_summary = "\n".join(summaries)
+            response = f"{response}\n{tool_summary}" if response else tool_summary
+            return response, actions
         
         # Parse action
         action = self.parse_action(response)
-        
-        return response, action
+        self._last_action_tool_call_ids = []
+        return response, ([action] if action else [])
 
     def save_final_summary(self, status: str):
         """Save final summary of the translation process"""
@@ -432,22 +499,32 @@ Start by creating the main implementation files based on what you see in the sou
                 logger.info(f"=== Iteration {self.current_iteration}/{self.max_iterations} ===")
                 
                 # Predict next action
-                response, action = self.predict(current_obs)
+                response, actions = self.predict(current_obs)
                 
-                if action is None:
+                if not actions:
                     logger.warning("⚠️ Failed to parse action from response")
                     error_obs = "❌ Invalid action format! Use: CreateFile(...), ExecuteCommand(...), ReadFile(...), SearchContent(...), or Finished(...)"
                     
                     # Save this turn even if action parsing failed
-                    self.save_conversation_turn(self.current_iteration, current_obs, response, None, error_obs, None)
+                    self.save_conversation_turn(self.current_iteration, current_obs, response, [], error_obs, None)
                     
                     current_obs = error_obs
                     continue
                 
-                logger.info(f"💭 Action: {action}")
+                logger.info(f"💭 Actions ({len(actions)}): {actions}")
                 
-                # Execute action
-                obs, done = self.execute_action(action)
+                # Execute actions concurrently when the model returned more than one.
+                action_results, done = self.execute_actions(actions)
+                observations = [result for result, _ in action_results]
+                obs = "\n\n".join(
+                    f"Action {index}: {action}\n{action_obs}"
+                    for index, (action, action_obs) in enumerate(zip(actions, observations), start=1)
+                )
+
+                # Associate each executed result with its original tool call ID.
+                self._pending_tool_results = dict(
+                    zip(self._last_action_tool_call_ids, observations)
+                )
                 
                 # Add project tree and detailed test analysis
                 tree_info = self.get_project_tree()
@@ -456,7 +533,7 @@ Start by creating the main implementation files based on what you see in the sou
                 full_observation = f"{obs}\n\n{tree_info}\n\n{test_results}"
                 
                 # Save conversation turn with test analysis
-                self.save_conversation_turn(self.current_iteration, current_obs, response, action, full_observation, test_analysis)
+                self.save_conversation_turn(self.current_iteration, current_obs, response, actions, full_observation, test_analysis)
                 
                 current_obs = full_observation
                 
@@ -464,9 +541,11 @@ Start by creating the main implementation files based on what you see in the sou
                 
                 if done:
                     # Save final summary
-                    self.save_final_summary(action.status if isinstance(action, Finished) else 'unknown')
-                    
-                    if isinstance(action, Finished) and action.status.lower() == 'success':
+                    finished_actions = [action for action in actions if isinstance(action, Finished)]
+                    final_status = finished_actions[0].status if finished_actions else 'unknown'
+                    self.save_final_summary(final_status)
+
+                    if finished_actions and all(action.status.lower() == 'success' for action in finished_actions):
                         logger.info("🎉 Translation completed successfully!")
                         return 'success'
                     else:
@@ -492,19 +571,19 @@ def main():
     parser.add_argument(
         '--model_name', '--model',
         type=str,
-        default=os.getenv('OPENAI_MODEL') or os.getenv('MODEL_NAME') or "claude-sonnet-4-20250514",
+        default=os.getenv('OPENAI_MODEL') or os.getenv('MODEL_NAME') or "deepseek-flash",
         help="Model name (or set OPENAI_MODEL/MODEL_NAME)",
     )
     parser.add_argument(
         '--base_url', '--base-url',
         type=str,
-        default=None,
+        default="https://api.deepseek.com",
         help="OpenAI-compatible API base URL (or set OPENAI_BASE_URL)",
     )
     parser.add_argument(
         '--api_key', '--api-key',
         type=str,
-        default=None,
+        default="sk-6adbc7e80a9a4c8ea8814c456955434b",
         help="API key (or set OPENAI_API_KEY; key file is used as fallback)",
     )
     parser.add_argument(

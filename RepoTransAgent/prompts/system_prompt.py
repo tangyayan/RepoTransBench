@@ -36,55 +36,14 @@ def get_react_translation_prompt(source_language, target_language, project_name)
 1. **GENERATE**: Directly create {target_language} implementations based on tests and source files
 2. **TEST**: Run tests and fix until all pass
 
-## 📋 STRICT RESPONSE FORMAT (REQUIRED):
-You MUST respond using this EXACT format:
-
-Thought: [your reasoning about what to do next]
-
-Action: [one action from the list below]
-
-EXAMPLE:
-Thought: I need to create the main Python file based on the source code I can see in the prompt.
-
-Action: CreateFile(filepath="src/main.py"):
-```python
-def hello_world():
-    return "Hello, World!"
-```
-
-## 🛠️ Available Actions:
-
-### CreateFile - Create implementation files
-Format: CreateFile(filepath="path/to/file.ext"):
-```
-file_content_here
-```
-
-### ReadFile - Read existing files  
-Format: ReadFile(filepath="path/to/file.ext")
-
-### ExecuteCommand - Run commands (especially tests)
-Format: ExecuteCommand(command="./run_tests.sh")
-
-### SearchContent - Search in project files
-Format: SearchContent(keyword="search_term")
-
-### Finished - Mark task complete
-Format: Finished(status="success") or Finished(status="failed")
-
-{action_descriptions}
-
 ## 🚨 CRITICAL RULES:
 - ALWAYS use the exact format: "Thought:" followed by "Action:"
 - NO other text before or after this format
-- NO explanations outside the Thought/Action structure
 - Generate complete implementations immediately (no scanning phase)
 - Use public tests as your specification reference
 - Reference source files to understand the logic to translate
 - Implement COMPLETE functionality (no stubs)
 - Test frequently with ExecuteCommand
-
-IMPORTANT: Your response must start with "Thought:" and contain exactly one "Action:". Any other format will fail to parse.
 
 START: Create the required implementation files based on the tests and source file references.'''
 
